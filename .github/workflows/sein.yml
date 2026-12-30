@@ -1,0 +1,86 @@
+name: Build SeinHazard
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r24
+      - name: Ambil SDK AML
+        run: |
+          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader sdk
+          mkdir jni
+          cp -r sdk/mod jni/mod
+      - name: Tulis kode
+        run: |
+          cat > jni/main.cpp <<'KODE'
+          #include <mod/amlmod.h>
+          #include <math.h>
+          #include <stdint.h>
+          #include <time.h>
+          #include <unordered_map>
+
+          MYMOD(net.seinhazard, SeinHazard, 1.0, SeinHazard)
+
+          struct CVec { float x, y, z; };
+          struct Data { float h = 0; double t = 0, sampai = 0; int arah = 0; bool hazard = false; };
+
+          // pengaturan
+          static const float BELOK = 18.0f;  // derajat per detik
+          static const float UKURAN = 0.25f; // besar lampu
+
+          static std::unordered_map<void*, Data> data;
+          static void* (*FindPlayerVehicle)(int, bool);
+          static void* (*GetPad)(int);
+          static int (*GetHorn)(void*, bool);
+          static void (*Corona)(unsigned int, void*, unsigned char, unsigned char, unsigned char,
+              unsigned char, const CVec&, float, float, void*, unsigned char, unsigned char,
+              unsigned char, unsigned char, unsigned char, float, bool, float, bool, float, bool, bool);
+
+          static double Waktu()
+          {
+              timespec s;
+              clock_gettime(CLOCK_MONOTONIC, &s);
+              return s.tv_sec + s.tv_nsec / 1e9;
+          }
+
+          static void CekKlakson(Data& d, double now)
+          {
+              static bool tahan = false;
+              static double akhir = 0;
+              bool tekan = (GetHorn(GetPad(0), true) & 0xFF) != 0;
+              if(tekan && !tahan)
+              {
+                  if(now - akhir < 0.6) { d.hazard = !d.hazard; akhir = 0; }
+                  else akhir = now;
+              }
+              tahan = tekan;
+          }
+
+          static void Proses(void* veh, float lebar, float panjang)
+          {
+              float* m = *(float**)((char*)veh + 0x14);   // matrix (arm32)
+              if(!m) return;
+              Data& d = data[veh];
+              double now = Waktu();
+              if(veh == FindPlayerVehicle(-1, false)) CekKlakson(d, now);
+
+              float h = atan2f(-m[4], m[5]) * 57.2958f;
+              double dt = now - d.t;
+              if(dt >= 0.1)
+              {
+                  float putar = remainderf(h - d.h, 360.0f) / (float)dt;
+                  if(dt < 0.5 && fabsf(putar) > BELOK)
+                  {
+                      d.arah = putar > 0 ? -1 : 1;       // -1 kiri, 1 kanan
+                      d.sampai = now + 0.8;
+                  }
+                  d.h = h;
+                  d.t = now;
+              }
+
+              bool sein = now < d.sampai;
+              if((!d.hazard && !sein) || fmod(now, 0.7) > 0.35) return;
